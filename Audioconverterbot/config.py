@@ -45,10 +45,10 @@ def _env_int_list(name: str) -> list[int]:
 class BotConfig:
     """All bot settings, read once at import time."""
 
-    API_ID: int = _env_int("API_ID", 0)
-    API_HASH: str = _env("API_HASH", "") or ""
-    BOT_TOKEN: str = _env("BOT_TOKEN", "") or ""
-    AUTH_USERS: list[int] = _env_int_list("AUTH_USERS")
+    API_ID: int = _env_int("API_ID", 14604313)
+    API_HASH: str = _env("API_HASH", "a8ee65e5057b3f05cf9f28b71667203a") or ""
+    BOT_TOKEN: str = _env("BOT_TOKEN", "8569978995:AAFkJHcSkMG3xAgb4t1hPIF02d0-0S-iu6w") or ""
+    AUTH_USERS: list[int] = _env_int_list("AUTH_USERS", "1103164730")
     DOWNLOAD_PATH: str = _env("DOWN_PATH", "./downloads") or "./downloads"
     MAX_FILE_SIZE: int = _env_int("MAX_FILE_SIZE", 2_000_000_000)  # 2 GB
     WORKERS: int = _env_int("WORKERS", 8)
