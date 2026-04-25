@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import os
 
-from pyrogram import Client, idle
+from pyrogram import Client
 
 from .config import BotConfig
 from .handlers import MessageHandler
@@ -51,17 +51,9 @@ class BotApp:
     # ── lifecycle ─────────────────────────────────────────────────────
 
     def run(self) -> None:
-        """Start the bot (blocking — wraps ``asyncio.run``)."""
+        """Start the bot (blocking — wraps Kurigram's ``Client.run``)."""
         logger.info("Starting %s …", BotConfig.BOT_NAME)
-        self.client.run(self._main())
-
-    async def _main(self) -> None:
-        async with self.client:
-            me = await self.client.get_me()
-            logger.info(
-                "Bot online as @%s (id=%s)", me.username, me.id,
-            )
-            await idle()
+        self.client.run()
 
     async def start(self) -> None:
         """Non-blocking start (for embedding inside another loop)."""
