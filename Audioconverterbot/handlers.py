@@ -984,7 +984,7 @@ class MessageHandler:
                     await msg.delete()
                 except Exception:
                     pass
-        asyncio.get_event_loop().create_task(_delete())
+        asyncio.get_running_loop().create_task(_delete())
 
     def _get_settings(self, uid: int) -> dict:
         return self._user_settings.setdefault(
