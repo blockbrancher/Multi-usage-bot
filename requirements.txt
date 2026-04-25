@@ -1,7 +1,7 @@
 # Audio Converter Bot — dependencies
 # Run: pip install -r requirements.txt
 
-pyrofork>=2.3                # Pyrogram fork (MTProto framework)
+Kurigram>=2.2                # Pyrogram fork (MTProto framework)
 tgcrypto                     # Accelerated crypto for Pyrogram
 python-dotenv                # .env file support
 ffmpeg-python                # FFmpeg bindings (probing helpers)
