@@ -207,6 +207,57 @@ class UIManager:
             f"➪ Time Left : {eta_str}\n"
         )
 
+    # ── Stream Mapper UI ────────────────────────────────────────────────
+
+    @staticmethod
+    def stream_mapper_text(
+        streams: list[dict],
+        step: str = "audio",
+    ) -> str:
+        label = "Audio" if step == "audio" else "Video"
+        return (
+            "**Note:** For convenience in keyboard, Title will show upto "
+            "10 Characters. But in reality, That will full existing length.\n\n"
+            "Streams | CodecName | Language | Title\n\n"
+            "Selected stream will become the first stream in the file.\n"
+            f"**Now Select the {label} Stream to Map as First** 👇"
+        )
+
+    @staticmethod
+    def stream_mapper_buttons(
+        streams: list[dict],
+        task_id: str,
+    ) -> InlineKeyboardMarkup:
+        rows: list[list[InlineKeyboardButton]] = []
+        for i, s in enumerate(streams):
+            codec_type = (s.get("codec_type") or "?").capitalize()
+            codec_name = (s.get("codec_name") or "?").upper()
+            lang = s.get("tags", {}).get("language") or "None"
+            title = s.get("tags", {}).get("title") or "None"
+            if len(title) > 10:
+                title = title[:10]
+            label = f"•{i} - {codec_type} - {codec_name} - {lang} - {title}"
+            rows.append([
+                InlineKeyboardButton(label, callback_data=f"smap_{task_id}_{i}"),
+            ])
+        rows.append([
+            InlineKeyboardButton("Cancel Process", callback_data=f"smap_{task_id}_cancel"),
+            InlineKeyboardButton("Upload Video", callback_data=f"smap_{task_id}_upload"),
+        ])
+        return InlineKeyboardMarkup(rows)
+
+    @staticmethod
+    def stream_mapper_confirm_text(stream_order: list[dict]) -> str:
+        lines = ["**Stream mapping order:**\n"]
+        for i, s in enumerate(stream_order):
+            codec_type = (s.get("codec_type") or "?").capitalize()
+            codec_name = (s.get("codec_name") or "?").upper()
+            lang = s.get("tags", {}).get("language") or "None"
+            title = s.get("tags", {}).get("title") or "None"
+            lines.append(f"  {i}. {codec_type} - {codec_name} - {lang} - {title}")
+        lines.append("\nProcessing time depends on file size. So please wait...")
+        return "\n".join(lines)
+
     # ── Trimmer UI ────────────────────────────────────────────────────
 
     @staticmethod

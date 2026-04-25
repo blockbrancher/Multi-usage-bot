@@ -1,4 +1,4 @@
-"""MessageHandler — registers every Pyrofork message / callback handler."""
+"""MessageHandler — registers every Kurigram message / callback handler."""
 
 from __future__ import annotations
 
@@ -49,7 +49,7 @@ class MessageHandler:
     # ── public ────────────────────────────────────────────────────────
 
     def register(self) -> None:
-        """Attach all handlers to the underlying Pyrofork client."""
+        """Attach all handlers to the underlying Kurigram client."""
         c = self._client
 
         c.on_message(filters.command("start"))(self._cmd_start)
@@ -67,6 +67,7 @@ class MessageHandler:
         c.on_callback_query(filters.regex(r"^trim_"))(self._cb_trimmer)
         c.on_callback_query(filters.regex(r"^prog_"))(self._cb_progress)
         c.on_callback_query(filters.regex(r"^cdl_"))(self._cb_cancel)
+        c.on_callback_query(filters.regex(r"^smap_"))(self._cb_stream_map)
 
     # ── command handlers ──────────────────────────────────────────────
 
@@ -264,10 +265,10 @@ class MessageHandler:
         if task is None:
             await cq.answer("No active task.", show_alert=True)
             return
-        await cq.answer(
-            UIManager.progress_alert_text(task),
-            show_alert=True,
-        )
+        text = UIManager.progress_alert_text(task)
+        if len(text.encode("utf-8")) > 200:
+            text = text.encode("utf-8")[:197].decode("utf-8", "ignore") + "…"
+        await cq.answer(text, show_alert=True)
 
     # ── callback: cancel download ─────────────────────────────────────
 
@@ -277,8 +278,103 @@ class MessageHandler:
         if cancelled:
             await cq.answer("Task cancelled.", show_alert=True)
             await cq.message.edit_text("❌ Cancelled.")
+            self._auto_delete(cq.message)
         else:
             await cq.answer("No active task to cancel.", show_alert=True)
+
+    # ── callback: stream mapper ─────────────────────────────────────
+
+    async def _cb_stream_map(self, _client: Client, cq: CallbackQuery) -> None:
+        uid = cq.from_user.id
+        session = await self._sessions.get(uid)
+        extra = session.extra
+
+        smap_id = extra.get("smap_id", "")
+        if not cq.data.startswith(f"smap_{smap_id}_"):
+            await cq.answer("Session expired.", show_alert=True)
+            return
+
+        suffix = cq.data[len(f"smap_{smap_id}_"):]
+        streams: list[dict] = extra.get("smap_streams", [])
+        order: list[int] = extra.get("smap_order", [])
+        dl_path: str = extra.get("smap_dl_path", "")
+
+        if suffix == "cancel":
+            await cq.answer("Cancelled.", show_alert=True)
+            await cq.message.edit_text("❌ Cancelled.")
+            self._auto_delete(cq.message)
+            self._processor.cleanup(dl_path)
+            await self._sessions.update(uid, extra={})
+            return
+
+        if suffix == "upload":
+            if not order:
+                await cq.answer("Select at least one stream first.", show_alert=True)
+                return
+            remaining = [i for i in range(len(streams)) if i not in order]
+            final_order = order + remaining
+            await cq.answer()
+
+            await cq.message.edit_text(
+                UIManager.stream_mapper_confirm_text(
+                    [streams[i] for i in final_order],
+                ),
+                parse_mode=enums.ParseMode.MARKDOWN,
+            )
+
+            out_path = self._processor.work_path(
+                f"{smap_id}_mapped{Path(session.media_file_name or 'v.mkv').suffix}",
+            )
+            try:
+                await self._processor.remap_streams(dl_path, out_path, final_order)
+
+                upload_id = self._new_task_id()
+                await self._tracker.create(upload_id, uid, "Uploading")
+                await cq.message.edit_text(
+                    UIManager.progress_message_text("Uploading"),
+                    reply_markup=UIManager.progress_buttons(upload_id),
+                )
+                await self._client.send_video(
+                    cq.message.chat.id,
+                    out_path,
+                    caption=f"🎥 Remapped: {session.media_file_name}",
+                    progress=self._tracker.make_progress_callback(upload_id),
+                )
+                await self._tracker.remove(upload_id)
+                await cq.message.edit_text("✅ Stream mapping complete!")
+                self._auto_delete(cq.message)
+            except Exception as exc:
+                logger.exception("stream remap failed")
+                await cq.message.edit_text(f"❌ Remap failed: {exc}")
+                self._auto_delete(cq.message)
+            finally:
+                self._processor.cleanup(dl_path, out_path)
+                await self._sessions.update(uid, extra={})
+            return
+
+        try:
+            idx = int(suffix)
+        except ValueError:
+            await cq.answer("Invalid selection.", show_alert=True)
+            return
+
+        if idx in order:
+            await cq.answer("Stream already selected.", show_alert=True)
+            return
+
+        order.append(idx)
+        extra["smap_order"] = order
+        await self._sessions.update(uid, extra=extra)
+
+        remaining = [s for i, s in enumerate(streams) if i not in order]
+        if remaining:
+            step = "video" if len(order) == 1 else "audio"
+            await cq.message.edit_text(
+                UIManager.stream_mapper_text(streams, step=step),
+                reply_markup=UIManager.stream_mapper_buttons(streams, smap_id),
+                parse_mode=enums.ParseMode.MARKDOWN,
+            )
+        await cq.answer()
 
     # ══════════════════════════════════════════════════════════════════
     # Action implementations
@@ -318,11 +414,14 @@ class MessageHandler:
             await self._processor.extract_thumbnail(dl_path, thumb_path)
             await status.edit_text("🖼 Here's your thumbnail:")
             await self._client.send_photo(cq.message.chat.id, thumb_path)
+            self._auto_delete(status)
         except asyncio.CancelledError:
             await status.edit_text("❌ Cancelled.")
+            self._auto_delete(status)
         except Exception as exc:
             logger.exception("thumbnail extraction failed")
             await status.edit_text(f"❌ Failed: {exc}")
+            self._auto_delete(status)
         finally:
             self._processor.cleanup(
                 dl_path, self._processor.work_path(f"{task_id}_thumb.jpg"),
@@ -426,11 +525,14 @@ class MessageHandler:
             for shot in shots:
                 await self._client.send_photo(cq.message.chat.id, shot)
             await status.edit_text(f"🖼 {len(shots)} screenshots generated!")
+            self._auto_delete(status)
         except asyncio.CancelledError:
             await status.edit_text("❌ Cancelled.")
+            self._auto_delete(status)
         except Exception as exc:
             logger.exception("screenshot generation failed")
             await status.edit_text(f"❌ Failed: {exc}")
+            self._auto_delete(status)
         finally:
             self._processor.cleanup(dl_path, ss_dir)
 
@@ -483,11 +585,14 @@ class MessageHandler:
                 )
                 await self._tracker.remove(upload_id)
             await status.edit_text(f"🎥 Split into {len(parts)} parts!")
+            self._auto_delete(status)
         except asyncio.CancelledError:
             await status.edit_text("❌ Cancelled.")
+            self._auto_delete(status)
         except Exception as exc:
             logger.exception("split failed")
             await status.edit_text(f"❌ Failed: {exc}")
+            self._auto_delete(status)
         finally:
             self._processor.cleanup(dl_path, split_dir)
 
@@ -517,11 +622,14 @@ class MessageHandler:
             await status.edit_text(
                 info_text, parse_mode=enums.ParseMode.MARKDOWN,
             )
+            self._auto_delete(status, delay=15.0)
         except asyncio.CancelledError:
             await status.edit_text("❌ Cancelled.")
+            self._auto_delete(status)
         except Exception as exc:
             logger.exception("media info failed")
             await status.edit_text(f"❌ Failed: {exc}")
+            self._auto_delete(status)
         finally:
             self._processor.cleanup(dl_path)
 
@@ -530,7 +638,48 @@ class MessageHandler:
     async def _action_stream_map(
         self, cq: CallbackQuery, session: SessionState,
     ) -> None:
-        await self._stream_action(cq, session, "map")
+        uid = cq.from_user.id
+        task_id = self._new_task_id()
+        dl_path = self._processor.work_path(f"{task_id}_src")
+
+        status = await cq.message.reply_text(
+            UIManager.progress_message_text("Downloading"),
+            reply_markup=UIManager.progress_buttons(task_id),
+        )
+        try:
+            await self._tracker.create(task_id, uid, "Downloading")
+            dl_path = await self._client.download_media(
+                session.media_file_id,
+                file_name=dl_path,
+                progress=self._tracker.make_progress_callback(task_id),
+            )
+            await self._tracker.remove(task_id)
+
+            streams = await self._processor.get_stream_info(dl_path)
+            smap_id = self._new_task_id()
+            await self._sessions.update(
+                uid,
+                extra={
+                    "smap_id": smap_id,
+                    "smap_dl_path": str(dl_path),
+                    "smap_streams": streams,
+                    "smap_order": [],
+                },
+            )
+            await status.edit_text(
+                UIManager.stream_mapper_text(streams, step="audio"),
+                reply_markup=UIManager.stream_mapper_buttons(streams, smap_id),
+                parse_mode=enums.ParseMode.MARKDOWN,
+            )
+        except asyncio.CancelledError:
+            await status.edit_text("❌ Cancelled.")
+            self._auto_delete(status)
+            self._processor.cleanup(dl_path)
+        except Exception as exc:
+            logger.exception("stream map download failed")
+            await status.edit_text(f"❌ Failed: {exc}")
+            self._auto_delete(status)
+            self._processor.cleanup(dl_path)
 
     async def _action_stream_rm(
         self, cq: CallbackQuery, session: SessionState,
@@ -575,11 +724,14 @@ class MessageHandler:
                 f"_(Mode: {mode} — full interactive selection coming soon)_",
                 parse_mode=enums.ParseMode.MARKDOWN,
             )
+            self._auto_delete(status, delay=15.0)
         except asyncio.CancelledError:
             await status.edit_text("❌ Cancelled.")
+            self._auto_delete(status)
         except Exception as exc:
             logger.exception("stream action failed")
             await status.edit_text(f"❌ Failed: {exc}")
+            self._auto_delete(status)
         finally:
             self._processor.cleanup(dl_path)
 
@@ -600,6 +752,7 @@ class MessageHandler:
         uid = cq.from_user.id
         await self._sessions.clear(uid)
         await cq.message.edit_text("❌ Cancelled.")
+        self._auto_delete(cq.message)
 
     # ══════════════════════════════════════════════════════════════════
     # Trimmer text-input handlers
@@ -627,6 +780,7 @@ class MessageHandler:
             reply_text = UIManager.trimmer_ask_duration(dur_str, text)
 
         await message.reply_text(reply_text, parse_mode=enums.ParseMode.MARKDOWN)
+        self._auto_delete(message, delay=2.0)
 
     async def _handle_trim_end_input(
         self, message: Message, session: SessionState, text: str,
@@ -646,6 +800,7 @@ class MessageHandler:
             reply_markup=UIManager.trimmer_confirm_buttons(),
             parse_mode=enums.ParseMode.MARKDOWN,
         )
+        self._auto_delete(message, delay=2.0)
 
     async def _handle_trim_duration_input(
         self, message: Message, session: SessionState, text: str,
@@ -665,6 +820,7 @@ class MessageHandler:
             reply_markup=UIManager.trimmer_confirm_buttons(),
             parse_mode=enums.ParseMode.MARKDOWN,
         )
+        self._auto_delete(message, delay=2.0)
 
     async def _handle_rename_input(
         self, message: Message, session: SessionState, text: str,
@@ -674,7 +830,8 @@ class MessageHandler:
         new_name = text if text.endswith(old_ext) else text + old_ext
         await self._sessions.update(uid, media_file_name=new_name)
         await self._sessions.set_state(uid, SessionState.IDLE)
-        await message.reply_text(f"✏️ File will be named: **{new_name}**")
+        reply = await message.reply_text(f"✏️ File will be named: **{new_name}**")
+        self._auto_delete(message, reply, delay=3.0)
 
     # ══════════════════════════════════════════════════════════════════
     # Trim execution
@@ -730,11 +887,14 @@ class MessageHandler:
             )
             await self._tracker.remove(upload_id)
             await status_msg.edit_text("✅ Trim complete!")
+            self._auto_delete(status_msg)
         except asyncio.CancelledError:
             await status_msg.edit_text("❌ Cancelled.")
+            self._auto_delete(status_msg)
         except Exception as exc:
             logger.exception("trim failed")
             await status_msg.edit_text(f"❌ Trim failed: {exc}")
+            self._auto_delete(status_msg)
         finally:
             self._processor.cleanup(dl_path, out_path)
             await self._sessions.set_state(uid, SessionState.IDLE)
@@ -801,15 +961,30 @@ class MessageHandler:
                 )
             await self._tracker.remove(upload_id)
             await status.edit_text(done_text)
+            self._auto_delete(status)
         except asyncio.CancelledError:
             await status.edit_text("❌ Cancelled.")
+            self._auto_delete(status)
         except Exception as exc:
             logger.exception("%s failed", method_name)
             await status.edit_text(f"❌ Failed: {exc}")
+            self._auto_delete(status)
         finally:
             self._processor.cleanup(dl_path, out_path)
 
     # ── helpers ───────────────────────────────────────────────────────
+
+    @staticmethod
+    def _auto_delete(*messages: Message, delay: float = 5.0) -> None:
+        """Schedule one or more messages for deletion after *delay* seconds."""
+        async def _delete() -> None:
+            await asyncio.sleep(delay)
+            for msg in messages:
+                try:
+                    await msg.delete()
+                except Exception:
+                    pass
+        asyncio.get_event_loop().create_task(_delete())
 
     def _get_settings(self, uid: int) -> dict:
         return self._user_settings.setdefault(

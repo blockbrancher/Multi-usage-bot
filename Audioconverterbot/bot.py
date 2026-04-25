@@ -1,4 +1,4 @@
-"""BotApp — main application class wrapping the Pyrofork ``Client``."""
+"""BotApp — main application class wrapping the Kurigram ``Client``."""
 
 from __future__ import annotations
 

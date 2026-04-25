@@ -3,7 +3,7 @@ Audio Converter Bot — class-based Telegram media-processing bot.
 
 Modules
 -------
-bot          – BotApp (pyrofork Client wrapper)
+bot          – BotApp (kurigram Client wrapper)
 handlers     – MessageHandler (message / callback routing)
 ui           – UIManager (inline keyboards & formatted text)
 processor    – MediaProcessor (async FFmpeg operations)

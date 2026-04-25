@@ -29,7 +29,7 @@ class TaskProgress:
 class ProgressTracker:
     """In-memory map of *task_id → TaskProgress*.
 
-    The tracker is designed to work with Pyrofork's ``progress`` callback
+    The tracker is designed to work with Kurigram's ``progress`` callback
     argument on ``download_media`` / ``send_video``.
     """
 
@@ -97,12 +97,12 @@ class ProgressTracker:
             task = self._tasks.get(task_id)
             return task.cancelled if task else False
 
-    # -- pyrofork callback factory ------------------------------------------
+    # -- kurigram callback factory ------------------------------------------
 
     def make_progress_callback(
         self, task_id: str,
     ) -> Callable[[int, int], Coroutine]:
-        """Return an ``async def cb(current, total)`` for Pyrofork."""
+        """Return an ``async def cb(current, total)`` for Kurigram."""
         tracker = self
 
         async def _callback(current: int, total: int) -> None:
