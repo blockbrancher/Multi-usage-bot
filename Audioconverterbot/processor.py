@@ -100,6 +100,23 @@ class MediaProcessor:
         info = await self._ffprobe_json(input_path)
         return info.get("streams", [])
 
+    async def remap_streams(
+        self,
+        input_path: str,
+        output_path: str,
+        stream_indices: list[int],
+    ) -> str:
+        """Re-mux *input_path* with streams reordered per *stream_indices*."""
+        self._ensure_dir(output_path)
+        cmd = ["ffmpeg", "-y", "-i", input_path]
+        for idx in stream_indices:
+            cmd += ["-map", f"0:{idx}"]
+        cmd += ["-c", "copy", output_path]
+        rc, _, stderr = await self._run_cmd(cmd)
+        if rc != 0:
+            raise RuntimeError(f"Stream remap failed: {stderr}")
+        return output_path
+
     # ── trimming ──────────────────────────────────────────────────────
 
     async def trim_video(

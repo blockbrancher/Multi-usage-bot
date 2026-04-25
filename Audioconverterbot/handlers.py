@@ -67,6 +67,7 @@ class MessageHandler:
         c.on_callback_query(filters.regex(r"^trim_"))(self._cb_trimmer)
         c.on_callback_query(filters.regex(r"^prog_"))(self._cb_progress)
         c.on_callback_query(filters.regex(r"^cdl_"))(self._cb_cancel)
+        c.on_callback_query(filters.regex(r"^smap_"))(self._cb_stream_map)
 
     # ── command handlers ──────────────────────────────────────────────
 
@@ -280,6 +281,100 @@ class MessageHandler:
             self._auto_delete(cq.message)
         else:
             await cq.answer("No active task to cancel.", show_alert=True)
+
+    # ── callback: stream mapper ─────────────────────────────────────
+
+    async def _cb_stream_map(self, _client: Client, cq: CallbackQuery) -> None:
+        uid = cq.from_user.id
+        session = await self._sessions.get(uid)
+        extra = session.extra
+
+        smap_id = extra.get("smap_id", "")
+        if not cq.data.startswith(f"smap_{smap_id}_"):
+            await cq.answer("Session expired.", show_alert=True)
+            return
+
+        suffix = cq.data[len(f"smap_{smap_id}_"):]
+        streams: list[dict] = extra.get("smap_streams", [])
+        order: list[int] = extra.get("smap_order", [])
+        dl_path: str = extra.get("smap_dl_path", "")
+
+        if suffix == "cancel":
+            await cq.answer("Cancelled.", show_alert=True)
+            await cq.message.edit_text("❌ Cancelled.")
+            self._auto_delete(cq.message)
+            self._processor.cleanup(dl_path)
+            await self._sessions.update(uid, extra={})
+            return
+
+        if suffix == "upload":
+            if not order:
+                await cq.answer("Select at least one stream first.", show_alert=True)
+                return
+            remaining = [i for i in range(len(streams)) if i not in order]
+            final_order = order + remaining
+            await cq.answer()
+
+            await cq.message.edit_text(
+                UIManager.stream_mapper_confirm_text(
+                    [streams[i] for i in final_order],
+                ),
+                parse_mode=enums.ParseMode.MARKDOWN,
+            )
+
+            out_path = self._processor.work_path(
+                f"{smap_id}_mapped{Path(session.media_file_name or 'v.mkv').suffix}",
+            )
+            try:
+                await self._processor.remap_streams(dl_path, out_path, final_order)
+
+                upload_id = self._new_task_id()
+                await self._tracker.create(upload_id, uid, "Uploading")
+                await cq.message.edit_text(
+                    UIManager.progress_message_text("Uploading"),
+                    reply_markup=UIManager.progress_buttons(upload_id),
+                )
+                await self._client.send_video(
+                    cq.message.chat.id,
+                    out_path,
+                    caption=f"🎥 Remapped: {session.media_file_name}",
+                    progress=self._tracker.make_progress_callback(upload_id),
+                )
+                await self._tracker.remove(upload_id)
+                await cq.message.edit_text("✅ Stream mapping complete!")
+                self._auto_delete(cq.message)
+            except Exception as exc:
+                logger.exception("stream remap failed")
+                await cq.message.edit_text(f"❌ Remap failed: {exc}")
+                self._auto_delete(cq.message)
+            finally:
+                self._processor.cleanup(dl_path, out_path)
+                await self._sessions.update(uid, extra={})
+            return
+
+        try:
+            idx = int(suffix)
+        except ValueError:
+            await cq.answer("Invalid selection.", show_alert=True)
+            return
+
+        if idx in order:
+            await cq.answer("Stream already selected.", show_alert=True)
+            return
+
+        order.append(idx)
+        extra["smap_order"] = order
+        await self._sessions.update(uid, extra=extra)
+
+        remaining = [s for i, s in enumerate(streams) if i not in order]
+        if remaining:
+            step = "video" if len(order) == 1 else "audio"
+            await cq.message.edit_text(
+                UIManager.stream_mapper_text(streams, step=step),
+                reply_markup=UIManager.stream_mapper_buttons(streams, smap_id),
+                parse_mode=enums.ParseMode.MARKDOWN,
+            )
+        await cq.answer()
 
     # ══════════════════════════════════════════════════════════════════
     # Action implementations
@@ -543,7 +638,48 @@ class MessageHandler:
     async def _action_stream_map(
         self, cq: CallbackQuery, session: SessionState,
     ) -> None:
-        await self._stream_action(cq, session, "map")
+        uid = cq.from_user.id
+        task_id = self._new_task_id()
+        dl_path = self._processor.work_path(f"{task_id}_src")
+
+        status = await cq.message.reply_text(
+            UIManager.progress_message_text("Downloading"),
+            reply_markup=UIManager.progress_buttons(task_id),
+        )
+        try:
+            await self._tracker.create(task_id, uid, "Downloading")
+            dl_path = await self._client.download_media(
+                session.media_file_id,
+                file_name=dl_path,
+                progress=self._tracker.make_progress_callback(task_id),
+            )
+            await self._tracker.remove(task_id)
+
+            streams = await self._processor.get_stream_info(dl_path)
+            smap_id = self._new_task_id()
+            await self._sessions.update(
+                uid,
+                extra={
+                    "smap_id": smap_id,
+                    "smap_dl_path": str(dl_path),
+                    "smap_streams": streams,
+                    "smap_order": [],
+                },
+            )
+            await status.edit_text(
+                UIManager.stream_mapper_text(streams, step="audio"),
+                reply_markup=UIManager.stream_mapper_buttons(streams, smap_id),
+                parse_mode=enums.ParseMode.MARKDOWN,
+            )
+        except asyncio.CancelledError:
+            await status.edit_text("❌ Cancelled.")
+            self._auto_delete(status)
+            self._processor.cleanup(dl_path)
+        except Exception as exc:
+            logger.exception("stream map download failed")
+            await status.edit_text(f"❌ Failed: {exc}")
+            self._auto_delete(status)
+            self._processor.cleanup(dl_path)
 
     async def _action_stream_rm(
         self, cq: CallbackQuery, session: SessionState,
